@@ -1,7 +1,9 @@
-from fastapi import FastAPI, Header, HTTPException, Response, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from uuid import uuid4
 import time
+import math
 import base64
 
 app = FastAPI()
@@ -18,47 +20,54 @@ TOTAL_ORDERS = 40
 RATE_LIMIT = 15
 WINDOW = 10  # seconds
 
-# ---------- Idempotency ----------
+# ---------------- Idempotency Store ----------------
 idempotency_store = {}
 
-# ---------- Rate Limiting ----------
+# ---------------- Rate Limiting Store ----------------
 client_requests = {}
 
 
-def check_rate_limit(client_id: str, response: Response):
+def check_rate_limit(client_id: str):
     now = time.time()
 
     history = client_requests.get(client_id, [])
+
+    # Keep only requests within the last WINDOW seconds
     history = [t for t in history if now - t < WINDOW]
 
     if len(history) >= RATE_LIMIT:
-        retry = WINDOW - (now - history[0])
-        response.headers["Retry-After"] = str(max(1, int(retry)))
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+        retry = max(1, math.ceil(WINDOW - (now - history[0])))
+
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={
+                "Retry-After": str(retry)
+            },
+        )
 
     history.append(now)
     client_requests[client_id] = history
 
 
-def encode_cursor(i: int):
+def encode_cursor(i: int) -> str:
     return base64.urlsafe_b64encode(str(i).encode()).decode()
 
 
-def decode_cursor(c: str):
+def decode_cursor(cursor: str) -> int:
     try:
-        return int(base64.urlsafe_b64decode(c.encode()).decode())
-    except:
+        return int(base64.urlsafe_b64decode(cursor.encode()).decode())
+    except Exception:
         return 1
 
 
 @app.post("/orders", status_code=201)
 def create_order(
-    response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
     client_id: str = Header("anonymous", alias="X-Client-Id"),
 ):
 
-    check_rate_limit(client_id, response)
+    check_rate_limit(client_id)
 
     if idempotency_key in idempotency_store:
         return idempotency_store[idempotency_key]
@@ -75,13 +84,12 @@ def create_order(
 
 @app.get("/orders")
 def list_orders(
-    response: Response,
     limit: int = Query(10, ge=1),
     cursor: str | None = None,
     client_id: str = Header("anonymous", alias="X-Client-Id"),
 ):
 
-    check_rate_limit(client_id, response)
+    check_rate_limit(client_id)
 
     start = 1
 
@@ -91,9 +99,7 @@ def list_orders(
     end = min(start + limit - 1, TOTAL_ORDERS)
 
     items = [
-        {
-            "id": i
-        }
+        {"id": i}
         for i in range(start, end + 1)
     ]
 
@@ -110,4 +116,6 @@ def list_orders(
 
 @app.get("/")
 def root():
-    return {"status": "ok"}
+    return {
+        "status": "ok"
+    }
