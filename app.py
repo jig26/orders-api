@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from uuid import uuid4
@@ -11,9 +11,10 @@ app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 TOTAL_ORDERS = 40
@@ -38,9 +39,11 @@ def check_rate_limit(client_id: str):
     if len(history) >= RATE_LIMIT:
         retry = max(1, math.ceil(WINDOW - (now - history[0])))
 
-        raise HTTPException(
+        return JSONResponse(
             status_code=429,
-            detail="Rate limit exceeded",
+            content={
+                "error": "Rate limit exceeded"
+            },
             headers={
                 "Retry-After": str(retry)
             },
@@ -48,6 +51,8 @@ def check_rate_limit(client_id: str):
 
     history.append(now)
     client_requests[client_id] = history
+
+    return None
 
 
 def encode_cursor(i: int) -> str:
@@ -67,7 +72,9 @@ def create_order(
     client_id: str = Header("anonymous", alias="X-Client-Id"),
 ):
 
-    check_rate_limit(client_id)
+    rate = check_rate_limit(client_id)
+    if rate:
+        return rate
 
     if idempotency_key in idempotency_store:
         return idempotency_store[idempotency_key]
@@ -89,7 +96,9 @@ def list_orders(
     client_id: str = Header("anonymous", alias="X-Client-Id"),
 ):
 
-    check_rate_limit(client_id)
+    rate = check_rate_limit(client_id)
+    if rate:
+        return rate
 
     start = 1
 
@@ -98,10 +107,12 @@ def list_orders(
 
     end = min(start + limit - 1, TOTAL_ORDERS)
 
-    items = [
-        {"id": i}
-        for i in range(start, end + 1)
-    ]
+    items = []
+
+    for i in range(start, end + 1):
+        items.append({
+            "id": i
+        })
 
     next_cursor = None
 
@@ -110,7 +121,7 @@ def list_orders(
 
     return {
         "items": items,
-        "next_cursor": next_cursor,
+        "next_cursor": next_cursor
     }
 
 
